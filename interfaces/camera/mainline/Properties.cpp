@@ -8,6 +8,7 @@
 #include "Properties.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <sstream>
 
 #include <android-base/logging.h>
@@ -53,6 +54,13 @@ std::optional<int> ParseBlackLevel(const std::string& value) {
     int level;
     if (!::android::base::ParseInt(value, &level, 0, 65535)) return std::nullopt;
     return level;
+}
+
+std::optional<float> ParseFocalLength(const std::string& value) {
+    char* end = nullptr;
+    const float focal = std::strtof(value.c_str(), &end);
+    if (end == value.c_str() || *end != '\0' || focal < 0.1f || focal > 500.0f) return std::nullopt;
+    return focal;
 }
 
 std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) {
@@ -135,6 +143,7 @@ Properties::DeviceProperties Properties::LoadDeviceProperties(
         Merge(&merged.advertise_rgb, prefix, "advertise_rgb", get, ParseOptionalBool);
         Merge(&merged.flash_led, prefix, "flash_led", get, ParseLedNames);
         Merge(&merged.black_level, prefix, "black_level", get, ParseBlackLevel);
+        Merge(&merged.focal_length, prefix, "focal_length", get, ParseFocalLength);
     }
     return merged;
 }

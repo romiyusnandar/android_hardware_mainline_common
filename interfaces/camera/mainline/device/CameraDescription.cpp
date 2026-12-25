@@ -145,8 +145,9 @@ void CameraDescription::BuildCharacteristics() {
     const float physical_width = kNominalSensorWidthMm;
     const float physical_height = kNominalSensorWidthMm * static_cast<float>(array.height) /
                                   static_cast<float>(array.width);
-    focal_length_ =
-            physical_width / (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f));
+    focal_length_ = candidate_.properties.focal_length.value_or(
+            physical_width /
+            (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f)));
     aperture_ = kNominalAperture;
 
     Metadata& m = characteristics_;

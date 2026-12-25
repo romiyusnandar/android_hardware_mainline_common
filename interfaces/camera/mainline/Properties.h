@@ -82,6 +82,9 @@ struct Properties {
         // Black level of a raw Bayer sensor, in its bit depth (e.g. 64 of
         // 1023 at 10 bit) for the software ISP.
         std::optional<int> black_level;
+        // Nominal lens focal length in millimetres (ANDROID_LENS_FOCAL_LENGTH),
+        // used by apps such as Aperture to order and label auxiliary lenses.
+        std::optional<float> focal_length;
     };
 
     static Properties Load();
