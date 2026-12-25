@@ -90,19 +90,41 @@ bool CameraProvider::Rescan() {
             it = cameras_.erase(it);
         }
 
-        // New cameras, internal ones first (back before front, as apps
-        // expect camera 0 to face back) and in a stable order so that their
-        // IDs do not depend on the probe order.
+        // New cameras, internal ones first in Android Camera2 convention:
+        // primary back (highest resolution) -> ID 0, primary front (highest
+        // resolution) -> ID 1, then remaining auxiliary internal cameras by
+        // descending resolution, then external cameras.
+        auto max_area = [](const CameraCandidate& c) {
+            int64_t best = 0;
+            for (const auto& fmt : c.formats) {
+                for (const auto& s : fmt.sizes) best = std::max(best, s.size.Area());
+            }
+            return best;
+        };
         std::vector<CameraCandidate> added;
         for (auto& candidate : result.cameras) {
             if (cameras_.count(candidate.key) == 0) added.push_back(std::move(candidate));
         }
         std::sort(added.begin(), added.end(),
-                  [](const CameraCandidate& a, const CameraCandidate& b) {
+                  [&](const CameraCandidate& a, const CameraCandidate& b) {
                       if (a.internal != b.internal) return a.internal;
                       if (a.internal && a.facing != b.facing) return a.facing == Facing::kBack;
+                      const int64_t area_a = max_area(a);
+                      const int64_t area_b = max_area(b);
+                      if (area_a != area_b) return area_a > area_b;
                       return a.key < b.key;
                   });
+        // Move the primary front camera into position 1 right after the primary
+        // back camera so apps expecting ID 0 = back and ID 1 = front find it.
+        if (added.size() > 2 && added[0].internal && added[0].facing == Facing::kBack &&
+            added[1].internal && added[1].facing == Facing::kBack) {
+            auto front_it = std::find_if(added.begin() + 2, added.end(), [](const auto& c) {
+                return c.internal && c.facing == Facing::kFront;
+            });
+            if (front_it != added.end()) {
+                std::rotate(added.begin() + 1, front_it, front_it + 1);
+            }
+        }
         for (auto& candidate : added) {
             auto flash = candidate.flash_leds.empty() ? nullptr : Flash::Open(candidate.flash_leds);
             auto description = CameraDescription::Create(candidate, flash ? flash->max_level() : 0);

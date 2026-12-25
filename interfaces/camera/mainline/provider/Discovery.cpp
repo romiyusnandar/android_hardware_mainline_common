@@ -370,7 +370,13 @@ void AssignFlashLeds(std::vector<CameraCandidate>* cameras,
     CameraCandidate* back = nullptr;
     for (auto& camera : *cameras) {
         if (!camera.internal || camera.facing != Facing::kBack) continue;
-        if (back == nullptr || camera.key < back->key) back = &camera;
+        if (back == nullptr) {
+            back = &camera;
+            continue;
+        }
+        const int64_t area = LargestArea(camera);
+        const int64_t best_area = LargestArea(*back);
+        if (area > best_area || (area == best_area && camera.key < back->key)) back = &camera;
     }
     if (back == nullptr) {
         LOG(DEBUG) << "no internal back camera for flash LED(s) "
