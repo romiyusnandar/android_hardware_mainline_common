@@ -132,6 +132,22 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     DemosaicBilinear(mosaic_.data(), static_cast<int>(width), static_cast<int>(height), *bayer,
                      argb_.data());
 
+    // Lightweight neutral-preserving Q8 3x3 colour correction matrix (row sums
+    // = 256) to compensate for raw Bayer colour filter cross-talk.
+    const size_t pixels = static_cast<size_t>(width) * height;
+    uint8_t* p = argb_.data();
+    for (size_t i = 0; i < pixels; ++i, p += 4) {
+        const int b = p[0];
+        const int g = p[1];
+        const int r = p[2];
+        const int rr = (346 * r - 64 * g - 26 * b + 128) >> 8;
+        const int gg = (-38 * r + 332 * g - 38 * b + 128) >> 8;
+        const int bb = (-26 * r - 64 * g + 346 * b + 128) >> 8;
+        p[0] = static_cast<uint8_t>(std::clamp(bb, 0, 255));
+        p[1] = static_cast<uint8_t>(std::clamp(gg, 0, 255));
+        p[2] = static_cast<uint8_t>(std::clamp(rr, 0, 255));
+    }
+
     const int w = static_cast<int>(width);
     const int h = static_cast<int>(height);
     out->Resize(w, h);
