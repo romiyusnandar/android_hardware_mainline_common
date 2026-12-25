@@ -175,7 +175,8 @@ unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int android_
     unsigned int flags = 0;
     uint32_t gbm_format = gralloc_gm_android_format_to_gbm_format(android_format);
 
-    if (usage & (GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN))
+    if ((usage & (GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN)) ||
+        android_format == HAL_PIXEL_FORMAT_YV12)
         flags |= GBM_BO_USE_LINEAR;
     if (usage & GRALLOC_USAGE_CURSOR) {
         switch (gbm_format) {
@@ -521,8 +522,8 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
      * 16bpp. Then increase the height by 1.5 for the U and V planes.
      */
     if (handle->format == HAL_PIXEL_FORMAT_YV12) {
-        width = ALIGN(handle->width, 32) / 2;
-        height += ALIGN(handle->height, 2) / 2;
+        width = ALIGN(handle->width, 128) / 2;
+        height += ALIGN(handle->height, 2) / 2 + (4096 + width * 2 - 1) / (width * 2);
     }
 
     /* A BLOB is created as a 2D buffer, see GRALLOC_BLOB_ROW_BYTES. */
@@ -917,8 +918,9 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
 
     /* Adjust the width and height for a GBM GR88 buffer */
     if (handle->format == HAL_PIXEL_FORMAT_YV12) {
-        data.width = ALIGN(handle->width, 32) / 2;
-        data.height = handle->height + ALIGN(handle->height, 2) / 2;
+        data.width = ALIGN(handle->width, 128) / 2;
+        data.height = handle->height + ALIGN(handle->height, 2) / 2 +
+                      (4096 + data.width * 2 - 1) / (data.width * 2);
     }
 
     uint32_t blob_width, blob_height;

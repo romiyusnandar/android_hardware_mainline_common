@@ -597,6 +597,12 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         return provide(static_cast<PixelFormat>(hnd->format));
     }
     if constexpr (metadataType == StandardMetadataType::PIXEL_FORMAT_FOURCC) {
+        if (hnd->format == HAL_PIXEL_FORMAT_YV12) {
+            return provide(static_cast<uint32_t>(GBM_FORMAT_YVU420));
+        }
+        if (hnd->format == HAL_PIXEL_FORMAT_YCrCb_420_SP) {
+            return provide(static_cast<uint32_t>(GBM_FORMAT_NV21));
+        }
         auto forcc_format = static_cast<uint32_t>(gralloc_gm_android_format_to_gbm_format(hnd->format));
         if (forcc_format > 0)
             return provide(forcc_format);
