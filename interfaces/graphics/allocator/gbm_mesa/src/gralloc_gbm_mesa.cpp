@@ -42,6 +42,7 @@
 static auto& gbm_bo_handle_map = *new std::unordered_map<buffer_handle_t, struct gbm_bo*>();
 static auto& _gbm_bo_handle_map_mutex = *new std::mutex();
 static auto& _gbm_dev_mutex = *new std::mutex();
+static auto& _gbm_map_mutex = *new std::mutex();
 
 static int _gbm_dev_fd = -1;
 static struct gbm_device* _gbm_dev = nullptr;
@@ -673,6 +674,7 @@ int gralloc_gbm_bo_lock(buffer_handle_t handle,
                         int usage, int /*x*/, int /*y*/, int /*w*/, int /*h*/,
                         void **addr)
 {
+    std::lock_guard<std::mutex> map_lock(_gbm_map_mutex);
     struct gralloc_handle_t *gbm_handle = gralloc_handle(handle);
     struct gbm_bo *bo = gralloc_get_gbm_bo_from_handle(handle);
     bo_data_t *bo_data;
@@ -725,12 +727,15 @@ int gralloc_gbm_bo_lock(buffer_handle_t handle,
 }
 
 int gralloc_gbm_bo_unlock(buffer_handle_t handle) {
+    std::lock_guard<std::mutex> map_lock(_gbm_map_mutex);
     struct gbm_bo *bo = gralloc_get_gbm_bo_from_handle(handle);
     bo_data_t *bo_data;
     if (!bo)
         return -EINVAL;
 
     bo_data = (bo_data_t *)gbm_priv_ops.gbm_bo_get_user_data(bo);
+    if (!bo_data)
+        return 0;
 
     int mapped = bo_data->locked_for &
         (GRALLOC_USAGE_SW_WRITE_MASK | GRALLOC_USAGE_SW_READ_MASK);
