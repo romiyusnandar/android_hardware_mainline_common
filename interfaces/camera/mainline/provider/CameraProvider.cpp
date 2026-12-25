@@ -97,7 +97,7 @@ bool CameraProvider::Rescan() {
         auto max_area = [](const CameraCandidate& c) {
             int64_t best = 0;
             for (const auto& fmt : c.formats) {
-                for (const auto& s : fmt.sizes) best = std::max(best, s.size.Area());
+                for (const auto& s : fmt.sizes) best = std::max<int64_t>(best, s.Area());
             }
             return best;
         };
