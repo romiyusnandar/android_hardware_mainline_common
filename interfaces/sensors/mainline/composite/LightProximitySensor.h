@@ -37,9 +37,10 @@ class LightProximitySensor : public CompositeSensorBase {
   private:
     void LoadSettings();
 
-    float near_lux_ = 2.0f;
-    float far_lux_ = 5.0f;
+    float near_lux_ = 0.5f;
+    float far_lux_ = 2.0f;
     int32_t reported_state_ = -1;  // -1 unknown, 0 far, 1 near
+    int32_t near_samples_ = 0;
 };
 
 }  // namespace aidl::android::hardware::sensors::mainline

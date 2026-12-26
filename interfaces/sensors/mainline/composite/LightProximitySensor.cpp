@@ -20,8 +20,11 @@ namespace aidl::android::hardware::sensors::mainline {
 namespace {
 
 constexpr int64_t kInputPeriodNs = 200LL * 1000 * 1000;  // 5 Hz
-constexpr double kDefaultNearLux = 2.0;
-constexpr double kDefaultFarLux = 5.0;
+constexpr double kDefaultNearLux = 0.5;
+constexpr double kDefaultFarLux = 2.0;
+// Require consecutive dark samples before entering NEAR to ignore initial
+// 0-lux startup readings from ALS hardware on activation.
+constexpr int32_t kNearConfirmSamples = 2;
 
 std::string SettingKey(const std::string& name) {
     return std::string(LightProximitySensor::kSettingPrefix) + "." + name;
@@ -62,6 +65,7 @@ void LightProximitySensor::LoadSettings() {
 void LightProximitySensor::Activate(bool enabled) {
     active_ = enabled;
     reported_state_ = -1;
+    near_samples_ = 0;
     if (enabled) {
         LoadSettings();
     }
@@ -76,13 +80,20 @@ std::vector<Event> LightProximitySensor::ProcessEvent(const Event& input_event) 
     }
 
     const float lux = input_event.payload.get<EventPayload::Tag::scalar>();
-    int32_t next_state;
-    if (reported_state_ < 0) {
-        next_state = (lux <= near_lux_) ? 1 : 0;
-    } else if (reported_state_ == 0) {
-        next_state = (lux <= near_lux_) ? 1 : 0;
+    int32_t next_state = reported_state_;
+    if (lux <= near_lux_) {
+        near_samples_++;
+        if (reported_state_ < 0) {
+            // Report FAR on initial activation until dark state is confirmed.
+            next_state = 0;
+        } else if (near_samples_ >= kNearConfirmSamples) {
+            next_state = 1;
+        }
     } else {
-        next_state = (lux >= far_lux_) ? 0 : 1;
+        near_samples_ = 0;
+        if (reported_state_ < 0 || lux >= far_lux_) {
+            next_state = 0;
+        }
     }
 
     if (next_state != reported_state_) {
