@@ -15,6 +15,7 @@
 #include <string>
 
 #include "composite/DeviceOrientationSensor.h"
+#include "composite/LightProximitySensor.h"
 
 namespace aidl::android::hardware::sensors::mainline {
 
@@ -38,6 +39,12 @@ void Sensors::Initialize() {
                                 false)) {
         LOG(INFO) << "Composite device orientation sensor enabled";
         manager_.RegisterCompositeSensor(std::make_unique<DeviceOrientationSensor>());
+    }
+
+    if (Settings::Get().GetBool(std::string(LightProximitySensor::kSettingPrefix) + ".enabled",
+                                false)) {
+        LOG(INFO) << "Composite light proximity sensor enabled";
+        manager_.RegisterCompositeSensor(std::make_unique<LightProximitySensor>());
     }
 
     manager_.Initialize();

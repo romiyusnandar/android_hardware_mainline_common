@@ -78,6 +78,7 @@ cc_library_static {
         "SensorManager.cpp",
         "Sensors.cpp",
         "composite/DeviceOrientationSensor.cpp",
+        "composite/LightProximitySensor.cpp",
     ],
     local_include_dirs: ["."],
     cflags: select(soong_config_variable("sensors_hal_mainline", "load_custom_backends"), {
