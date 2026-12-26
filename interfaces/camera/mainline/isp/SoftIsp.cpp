@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 #include <android-base/logging.h>
 #include <libyuv/convert.h>
@@ -21,9 +22,23 @@ namespace {
 constexpr uint32_t kStatsStep = 4;
 // Samples at or above this fraction of the white level count as clipped.
 constexpr double kClipped = 0.95;
+// Linear internal precision (10-bit: 0..1023) before CCM and sRGB gamma.
+constexpr int kLinearMax = 1023;
 
 double SrgbGamma(double linear) {
     return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
+}
+
+const std::array<uint8_t, kLinearMax + 1>& GammaTable() {
+    static const std::array<uint8_t, kLinearMax + 1> kGamma = [] {
+        std::array<uint8_t, kLinearMax + 1> table;
+        for (size_t i = 0; i < table.size(); ++i) {
+            table[i] = static_cast<uint8_t>(
+                    std::lround(255.0 * SrgbGamma(static_cast<double>(i) / kLinearMax)));
+        }
+        return table;
+    }();
+    return kGamma;
 }
 
 int Reflect(int i, int n) {
@@ -38,16 +53,6 @@ void SoftIsp::BuildLuts(const BayerFormat& bayer, const IspParams& params) {
     const int white = size - 1;
     const int black = std::clamp(black_level_.value_or(16 << (bayer.bits - 8)), 0, white - 1);
 
-    // The gamma curve, sampled finely enough for 12 bit input.
-    static const std::vector<uint8_t> kGamma = [] {
-        std::vector<uint8_t> table(4096);
-        for (size_t i = 0; i < table.size(); ++i) {
-            table[i] = static_cast<uint8_t>(
-                    std::lround(255.0 * SrgbGamma(static_cast<double>(i) / (table.size() - 1))));
-        }
-        return table;
-    }();
-
     const double gains[4] = {params.red_gain * params.digital_gain, params.digital_gain,
                              params.digital_gain, params.blue_gain * params.digital_gain};
     for (int color = 0; color < 4; ++color) {
@@ -56,7 +61,7 @@ void SoftIsp::BuildLuts(const BayerFormat& bayer, const IspParams& params) {
         const double scale = gains[color] / (white - black);
         for (int value = 0; value < size; ++value) {
             const double linear = std::clamp((value - black) * scale, 0.0, 1.0);
-            lut[value] = kGamma[static_cast<size_t>(linear * (kGamma.size() - 1) + 0.5)];
+            lut[value] = static_cast<uint16_t>(std::lround(linear * kLinearMax));
         }
     }
     lut_params_ = params;
@@ -89,31 +94,64 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     const int black = std::clamp(black_level_.value_or(16 << (bayer->bits - 8)), 0, white - 1);
     const int clipped = static_cast<int>(white * kClipped);
 
-    row_.resize(width);
     mosaic_.resize(static_cast<size_t>(width) * height);
+
+    const uint32_t num_threads = (height >= 256) ? 4 : 1;
+    struct BandStats {
+        double sums[4] = {};
+        uint64_t samples = 0;
+        uint64_t clipped_samples = 0;
+    };
+    std::vector<BandStats> band_stats(num_threads);
+
+    auto run_unpack = [&](uint32_t t) {
+        const uint32_t y_start = ((t * height) / num_threads) & ~1u;
+        const uint32_t y_end =
+                (t + 1 == num_threads) ? height : (((t + 1) * height) / num_threads) & ~1u;
+        std::vector<uint16_t> row(width);
+        BandStats local;
+        for (uint32_t y = y_start; y < y_end; ++y) {
+            UnpackBayerRow(*bayer, frame.planes[0].data + static_cast<size_t>(y) * stride, width,
+                           row.data());
+            uint16_t* dst = mosaic_.data() + static_cast<size_t>(y) * width;
+            const auto& even = luts_[static_cast<int>(bayer->ColorAt(0, y))];
+            const auto& odd = luts_[static_cast<int>(bayer->ColorAt(1, y))];
+            for (uint32_t x = 0; x < width; x += 2) {
+                dst[x] = even[row[x]];
+                dst[x + 1] = odd[row[x + 1]];
+            }
+
+            if ((y / 2) % kStatsStep != 0) continue;
+            for (uint32_t x = 0; x < width; x += 2 * kStatsStep) {
+                for (uint32_t dx = 0; dx < 2; ++dx) {
+                    const int value = row[x + dx];
+                    local.sums[static_cast<int>(bayer->ColorAt(x + dx, y))] +=
+                            std::max(value - black, 0);
+                    local.clipped_samples += value >= clipped;
+                    ++local.samples;
+                }
+            }
+        }
+        band_stats[t] = local;
+    };
+
+    if (num_threads == 1) {
+        run_unpack(0);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(num_threads - 1);
+        for (uint32_t t = 1; t < num_threads; ++t) workers.emplace_back(run_unpack, t);
+        run_unpack(0);
+        for (auto& w : workers) w.join();
+    }
+
     double sums[4] = {};
     uint64_t samples = 0;
     uint64_t clipped_samples = 0;
-    for (uint32_t y = 0; y < height; ++y) {
-        UnpackBayerRow(*bayer, frame.planes[0].data + static_cast<size_t>(y) * stride, width,
-                       row_.data());
-        uint8_t* dst = mosaic_.data() + static_cast<size_t>(y) * width;
-        const auto& even = luts_[static_cast<int>(bayer->ColorAt(0, y))];
-        const auto& odd = luts_[static_cast<int>(bayer->ColorAt(1, y))];
-        for (uint32_t x = 0; x < width; x += 2) {
-            dst[x] = even[row_[x]];
-            dst[x + 1] = odd[row_[x + 1]];
-        }
-
-        if ((y / 2) % kStatsStep != 0) continue;
-        for (uint32_t x = 0; x < width; x += 2 * kStatsStep) {
-            for (uint32_t dx = 0; dx < 2; ++dx) {
-                const int value = row_[x + dx];
-                sums[static_cast<int>(bayer->ColorAt(x + dx, y))] += std::max(value - black, 0);
-                clipped_samples += value >= clipped;
-                ++samples;
-            }
-        }
+    for (const auto& bs : band_stats) {
+        for (int c = 0; c < 4; ++c) sums[c] += bs.sums[c];
+        samples += bs.samples;
+        clipped_samples += bs.clipped_samples;
     }
     if (samples > 0) {
         // A quarter of the samples are red, a quarter blue, half green.
@@ -128,46 +166,90 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         stats_.saturated = static_cast<double>(clipped_samples) / samples;
     }
 
-    argb_.resize(static_cast<size_t>(width) * height * 4);
-    DemosaicBilinear(mosaic_.data(), static_cast<int>(width), static_cast<int>(height), *bayer,
-                     argb_.data());
-
-    // Lightweight neutral-preserving Q8 3x3 colour correction matrix (row sums
-    // = 256) to compensate for raw Bayer colour filter cross-talk.
-    const size_t pixels = static_cast<size_t>(width) * height;
-    uint8_t* p = argb_.data();
-    for (size_t i = 0; i < pixels; ++i, p += 4) {
-        const int b = p[0];
-        const int g = p[1];
-        const int r = p[2];
-        const int rr = (346 * r - 64 * g - 26 * b + 128) >> 8;
-        const int gg = (-38 * r + 332 * g - 38 * b + 128) >> 8;
-        const int bb = (-26 * r - 64 * g + 346 * b + 128) >> 8;
-        p[0] = static_cast<uint8_t>(std::clamp(bb, 0, 255));
-        p[1] = static_cast<uint8_t>(std::clamp(gg, 0, 255));
-        p[2] = static_cast<uint8_t>(std::clamp(rr, 0, 255));
-    }
-
     const int w = static_cast<int>(width);
     const int h = static_cast<int>(height);
+    argb_.resize(static_cast<size_t>(width) * height * 4);
     out->Resize(w, h);
     out->full_range = false;
-    if (libyuv::ARGBToI420(argb_.data(), w * 4, out->y(), out->y_stride(), out->u(),
-                           out->uv_stride(), out->v(), out->uv_stride(), w, h) != 0) {
-        return false;
+
+    const auto& gamma = GammaTable();
+    std::vector<bool> band_ok(num_threads, true);
+
+    auto run_demosaic_and_i420 = [&](uint32_t t) {
+        const int y_start = static_cast<int>(((t * height) / num_threads) & ~1u);
+        const int y_end = (t + 1 == num_threads)
+                                  ? h
+                                  : static_cast<int>((((t + 1) * height) / num_threads) & ~1u);
+        for (int y = y_start; y < y_end; ++y) {
+            const uint16_t* up = mosaic_.data() + static_cast<size_t>(Reflect(y - 1, h)) * w;
+            const uint16_t* mid = mosaic_.data() + static_cast<size_t>(y) * w;
+            const uint16_t* down = mosaic_.data() + static_cast<size_t>(Reflect(y + 1, h)) * w;
+            uint8_t* dst = argb_.data() + static_cast<size_t>(y) * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const int left = Reflect(x - 1, w);
+                const int right = Reflect(x + 1, w);
+                const int center = mid[x];
+                const int horizontal = (mid[left] + mid[right] + 1) >> 1;
+                const int vertical = (up[x] + down[x] + 1) >> 1;
+                int r, g, b;
+                switch (bayer->ColorAt(x, y)) {
+                    case BayerColor::kRed:
+                        r = center;
+                        g = (mid[left] + mid[right] + up[x] + down[x] + 2) >> 2;
+                        b = (up[left] + up[right] + down[left] + down[right] + 2) >> 2;
+                        break;
+                    case BayerColor::kBlue:
+                        b = center;
+                        g = (mid[left] + mid[right] + up[x] + down[x] + 2) >> 2;
+                        r = (up[left] + up[right] + down[left] + down[right] + 2) >> 2;
+                        break;
+                    case BayerColor::kGreenRed:
+                        g = center;
+                        r = horizontal;
+                        b = vertical;
+                        break;
+                    case BayerColor::kGreenBlue:
+                    default:
+                        g = center;
+                        b = horizontal;
+                        r = vertical;
+                        break;
+                }
+                // Linear-space neutral-preserving Q8 3x3 CCM (row sums = 256)
+                // to undo raw Bayer colour filter cross-talk before sRGB gamma.
+                const int rr = std::clamp((410 * r - 115 * g - 39 * b + 128) >> 8, 0, kLinearMax);
+                const int gg = std::clamp((-51 * r + 358 * g - 51 * b + 128) >> 8, 0, kLinearMax);
+                const int bb = std::clamp((-26 * r - 102 * g + 384 * b + 128) >> 8, 0, kLinearMax);
+                dst[4 * x] = gamma[bb];
+                dst[4 * x + 1] = gamma[gg];
+                dst[4 * x + 2] = gamma[rr];
+                dst[4 * x + 3] = 255;
+            }
+        }
+        const int band_h = y_end - y_start;
+        if (libyuv::ARGBToI420(argb_.data() + static_cast<size_t>(y_start) * w * 4, w * 4,
+                               out->y() + static_cast<size_t>(y_start) * out->y_stride(),
+                               out->y_stride(),
+                               out->u() + static_cast<size_t>(y_start / 2) * out->uv_stride(),
+                               out->uv_stride(),
+                               out->v() + static_cast<size_t>(y_start / 2) * out->uv_stride(),
+                               out->uv_stride(), w, band_h) != 0) {
+            band_ok[t] = false;
+        }
+    };
+
+    if (num_threads == 1) {
+        run_demosaic_and_i420(0);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(num_threads - 1);
+        for (uint32_t t = 1; t < num_threads; ++t) workers.emplace_back(run_demosaic_and_i420, t);
+        run_demosaic_and_i420(0);
+        for (auto& w_thread : workers) w_thread.join();
     }
 
-    static const std::array<uint8_t, 256> kChroma = [] {
-        std::array<uint8_t, 256> table;
-        for (int i = 0; i < 256; ++i) {
-            table[i] = static_cast<uint8_t>(std::clamp(
-                    static_cast<int>(std::lround(128 + (i - 128) * kSaturation)), 16, 240));
-        }
-        return table;
-    }();
-    const size_t chroma = static_cast<size_t>(out->uv_stride()) * ((h + 1) / 2);
-    for (uint8_t* plane : {out->u(), out->v()}) {
-        for (size_t i = 0; i < chroma; ++i) plane[i] = kChroma[plane[i]];
+    for (bool ok : band_ok) {
+        if (!ok) return false;
     }
     return true;
 }

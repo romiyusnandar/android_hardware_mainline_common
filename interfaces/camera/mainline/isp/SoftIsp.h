@@ -65,14 +65,14 @@ class SoftIsp {
     const std::optional<int> black_level_;
     IspStats stats_;
 
-    // Lookup tables by BayerColor, and what they were built for.
-    std::array<std::vector<uint8_t>, 4> luts_;
+    // Lookup tables by BayerColor (linear 10-bit 0..1023), and what they were
+    // built for.
+    std::array<std::vector<uint16_t>, 4> luts_;
     std::optional<IspParams> lut_params_;
     int lut_bits_ = 0;
 
-    std::vector<uint16_t> row_;
-    // The frame after the lookup tables, one byte per sample.
-    std::vector<uint8_t> mosaic_;
+    // The frame after the linear lookup tables, one 10-bit value per sample.
+    std::vector<uint16_t> mosaic_;
     // Demosaiced, libyuv ARGB (B, G, R, A in memory).
     std::vector<uint8_t> argb_;
 };
